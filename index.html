@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IPDR Network Graph Visualization</title>
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+          Helvetica, Arial, sans-serif;
+        margin: 0;
+        padding: 0;
+        background-color: #f4f4f9;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+      }
+      #header {
+        padding: 15px;
+        background-color: #fff;
+        border-bottom: 1px solid #ddd;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        text-align: center;
+        z-index: 10;
+      }
+      h1 {
+        margin: 0;
+        color: #333;
+      }
+      #controls {
+        margin-top: 10px;
+      }
+      #graph-container {
+        flex-grow: 1;
+        background-color: #ffffff;
+        border: 1px solid #ccc;
+        margin: 20px;
+        border-radius: 8px;
+        box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.05);
+        position: relative;
+      }
+      #loader {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        font-size: 1.5em;
+        color: #666;
+        display: none; /* Initially hidden */
+      }
+    </style>
+  </head>
+  <body>
+    <div id="header">
+      <h1>IPDR A-Party to B-Party Network Graph</h1>
+      <div id="controls">
+        <p>Select your CSV file to visualize the connections.</p>
+        <input type="file" id="csvFileInput" accept=".csv" />
+      </div>
+    </div>
+
+    <div id="graph-container">
+      <div id="loader">Processing file and rendering graph...</div>
+    </div>
+
+    <!-- FIX 1: Use correct browser-ready (UMD) versions of the libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/graphology/dist/graphology.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sigma@3.0.2/dist/sigma.min.js"></script>
+    <script>
+      document
+        .getElementById('csvFileInput')
+        .addEventListener('change', handleFileSelect, false);
+
+      const container = document.getElementById('graph-container');
+      const loader = document.getElementById('loader');
+      let renderer = null;
+
+      function handleFileSelect(event) {
+        const file = event.target.files[0];
+        if (!file) {
+          alert('Please select a file.');
+          return;
+        }
+
+        // Show loader and clear any previous graph
+        loader.style.display = 'block';
+        if (renderer) {
+          renderer.kill();
+        }
+        // Ensure the container is truly empty before starting
+        container.innerHTML = '';
+        container.appendChild(loader);
+
+        // FIX 2: Initialize the graph *before* you start parsing.
+        const graph = new graphology(); // No ".default" is needed for UMD version
+
+        console.log('Starting to parse the CSV file...');
+
+        Papa.parse(file, {
+          header: true,
+          skipEmptyLines: true,
+          // FIX 3: Set worker to false. This fixes the scope issue and is simpler.
+          // The 'step' function will still process the file in chunks without
+          // loading it all into memory, so it's still efficient.
+          worker: false,
+          step: function (row) {
+            const data = row.data;
+            // Adjust keys to be more robust if your CSV header changes
+            const sourceIP = data.a_party_ip || data['Source IP'];
+            const destIP = data.b_party_ip || data['Destination IP'];
+
+            if (sourceIP && destIP) {
+              if (!graph.hasNode(sourceIP)) {
+                graph.addNode(sourceIP, {
+                  label: sourceIP,
+                  x: Math.random(),
+                  y: Math.random(),
+                  size: 5,
+                  color: '#003366',
+                });
+              }
+              if (!graph.hasNode(destIP)) {
+                graph.addNode(destIP, {
+                  label: destIP,
+                  x: Math.random(),
+                  y: Math.random(),
+                  size: 5,
+                  color: '#3d85c6',
+                });
+              }
+              const edgeKey = `${sourceIP}->${destIP}`;
+              if (!graph.hasEdge(edgeKey)) {
+                // Using addEdgeWithKey to prevent silent errors if edge exists
+                graph.addEdgeWithKey(edgeKey, sourceIP, destIP, {
+                  size: 1,
+                  color: '#ccc',
+                });
+              }
+            }
+          },
+          complete: function () {
+            console.log('CSV parsing complete. Processing graph data...');
+            processAndRenderGraph(graph);
+          },
+          error: function (error) {
+            console.error('Error parsing CSV:', error);
+            loader.innerText = 'Error parsing file. Please check the console.';
+          },
+        });
+      }
+
+      function processAndRenderGraph(graph) {
+        console.log(
+          `Graph created with ${graph.order} nodes and ${graph.size} edges.`
+        );
+
+        if (graph.order === 0) {
+          loader.innerText =
+            'No valid data found in CSV to create a graph. Check CSV headers.';
+          return;
+        }
+
+        // Post-processing: Adjust node size based on its degree (number of connections)
+        graph.forEachNode((node, attributes) => {
+          const degree = graph.degree(node);
+          // Logarithmic scale prevents nodes from becoming absurdly large
+          graph.setNodeAttribute(
+            node,
+            'size',
+            Math.max(3, Math.log(degree + 1) * 3)
+          );
+        });
+
+        // Instantiate Sigma.js
+        renderer = new Sigma(graph, container, {
+          allowInvalidContainer: true,
+          renderEdgeLabels: false,
+        });
+
+        // Interactivity and Highlighting
+        let hoveredNode = null;
+
+        renderer.on('enterNode', ({ node }) => {
+          hoveredNode = node;
+          // Highlight the hovered node and its direct neighbors
+          renderer.setSetting('nodeReducer', (n, data) => {
+            const highlighted =
+              n === hoveredNode ||
+              graph.hasEdge(hoveredNode, n) ||
+              graph.hasEdge(n, hoveredNode);
+            return highlighted
+              ? { ...data, color: '#ff5733', zIndex: 1 }
+              : data;
+          });
+          renderer.setSetting('edgeReducer', (edge, data) => {
+            const highlighted =
+              graph.source(edge) === hoveredNode ||
+              graph.target(edge) === hoveredNode;
+            return highlighted ? { ...data, color: '#ff8c69' } : data;
+          });
+        });
+
+        renderer.on('leaveNode', () => {
+          hoveredNode = null;
+          // Reset reducers to default state
+          renderer.setSetting('nodeReducer', null);
+          renderer.setSetting('edgeReducer', null);
+        });
+
+        loader.style.display = 'none';
+        console.log('Graph rendering complete.');
+      }
+    </script>
+  </body>
+</html>
